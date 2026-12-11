@@ -1,0 +1,83 @@
+import os
+import json
+import hashlib
+import urllib.request
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
+SEEN_FILE = "backend/seen.json"
+FEEDS = [
+("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+("Reuters / AP via Guardian", "https://www.theguardian.com/world/rss"),
+("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
+]
+
+def load_seen():
+if os.path.exists(SEEN_FILE):
+try:
+with open(SEEN_FILE, "r", encoding="utf-8") as f:
+return set(json.load(f))
+except Exception:
+return set()
+return set()
+
+def save_seen(seen):
+os.makedirs(os.path.dirname(SEEN_FILE), exist_ok=True)
+with open(SEEN_FILE, "w", encoding="utf-8") as f:
+json.dump(sorted(list(seen))[-500:], f, indent=2)
+
+def send_alert(title, link, source):
+if not NTFY_TOPIC:
+print("Missing NTFY_TOPIC")
+return
+url = f"https://ntfy.sh/{urllib.parse.quote(NTFY_TOPIC)}"
+body = f"{source}\n{link}".encode("utf-8")
+req = urllib.request.Request(
+url,
+data=body,
+headers={
+"Title": title[:120],
+"Priority": "high",
+"Tags": "globe_with_meridians,newspaper",
+"Click": link,
+},
+method="POST",
+)
+with urllib.request.urlopen(req, timeout=15) as resp:
+resp.read()
+
+def main():
+seen = load_seen()
+new_count = 0
+
+for source, feed_url in FEEDS:
+try:
+req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
+with urllib.request.urlopen(req, timeout=20) as resp:
+xml_data = resp.read()
+root = ET.fromstring(xml_data)
+items = root.findall(".//item")[:5]
+for item in items:
+title = (item.findtext("title") or "").strip()
+link = (item.findtext("link") or "").strip()
+if not title or not link:
+continue
+digest = hashlib.sha256(f"{title}|{link}".encode("utf-8")).hexdigest()
+if digest in seen:
+continue
+seen.add(digest)
+send_alert(title, link, source)
+new_count += 1
+if new_count >= 5:
+break
+except Exception as e:
+print(f"Error on {source}: {e}")
+if new_count >= 5:
+break
+
+save_seen(seen)
+print(f"Sent {new_count} alerts.")
+
+if name == "main":
+main()
